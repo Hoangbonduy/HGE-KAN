@@ -1,0 +1,15 @@
+{
+  "script": "scripts/Etth1/etth1_96_linear.sh",
+  "source_stage": 4,
+  "device": "cpu",
+  "elapsed_seconds": 10.009376315996633,
+  "raw_exit_code": 124,
+  "termination": "Expected timeout after 10 seconds",
+  "training_progress_observed": true,
+  "logged_losses": [
+    3.0744965,
+    1.5132565
+  ],
+  "model_error_found": false,
+  "log": "/home/hoang/experiments/HGE-KAN/logs/hge_linear_10s.log"
+}
