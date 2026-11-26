@@ -1,0 +1,263 @@
+{
+  "id": "hge-kan-three-block-etth1-512-96-v1",
+  "status": "locked_reference",
+  "dataset": {
+    "path": "dataset/ETTh1.csv",
+    "sha256": "f18de3ad269cef59bb07b5438d79bb3042d3be49bdeecf01c1cd6d29695ee066"
+  },
+  "input_length": 512,
+  "prediction_length": 96,
+  "windows": {
+    "train": 8033,
+    "val": 2785,
+    "test": 2785
+  },
+  "seeds": [
+    2021,
+    2022,
+    2023
+  ],
+  "block_1": {
+    "name": "1B-fixed",
+    "fit_data": "all train windows",
+    "checkpoint_selection": "validation MSE",
+    "best_epoch": 10,
+    "checkpoint": {
+      "path": "results/etth1_2c_1B_fixed_directml/1B-fixed.pth",
+      "sha256": "f56881dfd6a05ff4a647180d27b89c988ca5b11769042d8f624ad8d8b1f8db58"
+    },
+    "freeze_for_cross_branch": true,
+    "revin": {
+      "affine_parameters": "frozen at identity",
+      "gamma": 1,
+      "beta": 0,
+      "eps": 1e-05
+    },
+    "gaussian": {
+      "shared_across_channels": true,
+      "kernel_size": 25,
+      "initial_sigma": 8.0,
+      "padding": "replicate",
+      "coefficients": "fitted on train and frozen in the 1B-fixed checkpoint",
+      "max_abs_change_from_initial": 0.009489227086305618
+    },
+    "bottleneck_rank": {
+      "low": 4,
+      "high": 16
+    }
+  },
+  "block_2": {
+    "utility": "1D SplineLinear KAN on horizon-block coordinates",
+    "horizon_blocks_hours": [
+      [
+        1,
+        24
+      ],
+      [
+        25,
+        48
+      ],
+      [
+        49,
+        72
+      ],
+      [
+        73,
+        96
+      ]
+    ],
+    "supervision": {
+      "labels": {
+        "path": "results/etth1_2c_test2_kfold_directml/delta_emp_bands.npz",
+        "sha256": "b3c2f4b50f0d61363dde98858e8bd9f8297140205a1eab373628aa01ca09af26"
+      },
+      "data": "train",
+      "blocked_folds": 5,
+      "purge_gap_windows_each_side": 96,
+      "purge_gap_rule": "pred_len",
+      "normalization": "positive maximum per target and 24h block",
+      "fallback": "target positive maximum, then global positive maximum"
+    },
+    "gate": "relu(delta_hat) / (relu(delta_hat) + tau)",
+    "tau_initial": 0.05,
+    "tau": "learned per target during training and loaded from checkpoint at inference",
+    "trained_tau_by_seed": {
+      "2021": [
+        0.08530265092849731,
+        0.05000000074505806,
+        0.09068042039871216,
+        0.05000000074505806,
+        0.09029168635606766,
+        0.08098413795232773,
+        0.05000000074505806
+      ],
+      "2022": [
+        0.08677864819765091,
+        0.05000000074505806,
+        0.09071767330169678,
+        0.05000000074505806,
+        0.08825082331895828,
+        0.07905995845794678,
+        0.05000000074505806
+      ],
+      "2023": [
+        0.08584777265787125,
+        0.05000000074505806,
+        0.08891087025403976,
+        0.05000000074505806,
+        0.09309963136911392,
+        0.08323478698730469,
+        0.05000000074505806
+      ]
+    },
+    "hard_mask_during_training": "strictly positive train-only 5-fold gain",
+    "hard_mask_at_inference": false,
+    "inference_load": "Drop fixed_mask from the saved state before loading BandGate(utility='kan', rank=None, independent_gate=True)"
+  },
+  "block_3": {
+    "head": "direct linear cross-band projection from low/high bottlenecks to each 24h block",
+    "cross_projection_rank": null,
+    "loss": "RevIN-normalized MSE + explicit L2 on effective cross coefficients + gain supervision MSE",
+    "alpha": 100000,
+    "alpha_selection": "mean validation MSE of rank-4 supervised KAN over all three seeds",
+    "lambda_on_sum_squared_effective_coefficients": 0.018524775776114007,
+    "schedule": {
+      "name": "CosineAnnealingLR",
+      "t_max": 40,
+      "eta_min": 0
+    },
+    "checkpoint_epoch": 40,
+    "batch_size": 512,
+    "cross_lr": 0.003,
+    "utility_lr": 1e-05,
+    "gain_loss_beta": 0.1,
+    "checkpoints": {
+      "2021": {
+        "path": "results/etth1_2c_test3_local_gate_directml/direct_KAN-supervised_2021.pth",
+        "sha256": "87adf668705ddf094ba3774eb47d3186c3852afa83c408b3243b53512b7b786b"
+      },
+      "2022": {
+        "path": "results/etth1_2c_test3_local_gate_directml/direct_KAN-supervised_2022.pth",
+        "sha256": "97f43970900de9d8442dcc9aa17624cf17cbfa94b635e5f4d532f49927adb84e"
+      },
+      "2023": {
+        "path": "results/etth1_2c_test3_local_gate_directml/direct_KAN-supervised_2023.pth",
+        "sha256": "3582652594e6979734e2f1ce19f57b0771c29eb0e7af43e98268852725f3a3d8"
+      }
+    }
+  },
+  "verified_inference": {
+    "backend": "Intel(R) Iris(R) Xe Graphics",
+    "device": "privateuseone:0",
+    "test_mse_mean": 0.36575489093429636,
+    "test_mse_by_seed": {
+      "2021": 0.36575326451045154,
+      "2022": 0.3657510988463199,
+      "2023": 0.3657603094461177
+    },
+    "open_gates_per_seed": 58,
+    "summary": {
+      "path": "results/etth1_2c_test3_unmasked_directml/summary.json",
+      "sha256": "9d951447e692d6f4eb0d05226fc18e5cf58b97142c083a707ee80518b9459857"
+    },
+    "composed_model": {
+      "entry_point": "models.HGE_KAN.Model",
+      "test_mse_mean": 0.36575489048933335,
+      "test_mse_by_seed": {
+        "2021": 0.365753264039,
+        "2022": 0.365751098379,
+        "2023": 0.36576030905
+      }
+    }
+  },
+  "reference_code": [
+    {
+      "path": "models/HGE_KAN.py",
+      "sha256": "50addf17336652f4a0d675732c039e2709d8f6261a610d7f49bf96b35336df87"
+    },
+    {
+      "path": "models/HGE_KAN_2c_bands.py",
+      "sha256": "ffb9afc8ac1d94a60608c206ab5b541e62628323c5d136b5ae71a20907fb0488"
+    },
+    {
+      "path": "models/HGE_KAN_C.py",
+      "sha256": "4c36ba7ddb96a3c84b43aae3701469714a949fdcd23d6fa6ebbeab682c8a1d46"
+    },
+    {
+      "path": "models/HGE_KAN_3layers_band_gate.py",
+      "sha256": "eab6419be41b5b861b5e00b9b4c7775437c7491b4c8ff978c4ee35e2a4be247b"
+    },
+    {
+      "path": "layers/StandardNorm.py",
+      "sha256": "ae5b71abdab7dc0d27784fe34848003397499cb17738aaf4163fb5b436e9f30f"
+    },
+    {
+      "path": "scripts/run_etth1_2c_decomposition.py",
+      "sha256": "83f3f9b0db0d3bccf5461e5ac47faed1e83c35def326e09beb945d930d174172"
+    },
+    {
+      "path": "scripts/run_etth1_2c_step2_ridge.py",
+      "sha256": "74baa8f60b9192ff970f42a6bf3250cf81f5ced05bca9cb5bd7427342363dd28"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test2_kfold.py",
+      "sha256": "71e7bcf7a7d38a88e9e38b29ca18393bbf3869848e3feaa8b319cfa371d449d7"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_band_gate.py",
+      "sha256": "02e69fb971855447d68042c16e6c7c73e64823aff527c7c84aa61a2b21890a5f"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_cosine.py",
+      "sha256": "7bfa28282eb1205bb23a2d9ec0f3b752ce53ca0337665b02b7ec9a546584435c"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_local_gate.py",
+      "sha256": "90017f2e2f175650c3766e1447b5dffcc19a04681a12f3373f0eb5fc064d4e8f"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_unmasked.py",
+      "sha256": "cebdc63a84964b5f3a536ffd2c6dcf6339da3e69511667703b3c1ee3d7a55b0b"
+    },
+    {
+      "path": "layers/ChannelIndependentLinear.py",
+      "sha256": "95fa2f23de7cd56c30e46ef82f26e28633b5fced0b2cc21655af9691cea05c9a"
+    },
+    {
+      "path": "layers/BandBackbone.py",
+      "sha256": "527479ed4c6d3cc9bfda9eb3274bf17978589f29199cb7b9e07b82f2fe10fd28"
+    },
+    {
+      "path": "layers/SplineLinear.py",
+      "sha256": "854a7b4cf184daccef20e8a2a43a4bf8a498deab9a6765a57f1fc09f8e53d3ba"
+    },
+    {
+      "path": "layers/BandGate.py",
+      "sha256": "ee8ef8215c1369c7dc331f85c1f9344a8e4514d3a81b779630e6df30951cde7a"
+    },
+    {
+      "path": "run.py",
+      "sha256": "b4c5afea077e830354033211724f8589917d5e1a9f12c619911e354f4ced437f"
+    },
+    {
+      "path": "scripts/run_etth1_group1.py",
+      "sha256": "5545bb3039e1240e57155af480977209cfb2f6a8e0b338bcc92283c65949ae01"
+    },
+    {
+      "path": "scripts/run_etth1_ridge_oracle_96.py",
+      "sha256": "cc37d56d4556938a626020e7048361f3ea866484e1657c9ca1887a800551a63e"
+    },
+    {
+      "path": "scripts/run_hge_kan_ett.py",
+      "sha256": "d6ced4b2c1c8486731a46e964dc8785ea2b4172a15f4ddc4a97b827424162330"
+    },
+    {
+      "path": "scripts/run_hge_kan_directml.sh",
+      "sha256": "867aad00fe60d2108df440b10635a59baecc23a08c89262d297a4e2db0759f72"
+    },
+    {
+      "path": "utils/print_args.py",
+      "sha256": "d5310edff70b424a91695879afc1666e1be1dd5077a68fe8ebc5b62b7190d83b"
+    }
+  ]
+}

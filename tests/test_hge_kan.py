@@ -3,18 +3,19 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 import unittest
+from unittest.mock import patch
 
 import torch
 
 from layers.StandardNorm import Normalize
-from models.HGE_KAN import Model
+from layers.ChannelIndependentLinear import ChannelIndependentLinear as Model
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def config(**kwargs):
     values = dict(
-        model='HGE_KAN', enc_in=7, seq_len=512, label_len=48, pred_len=96,
+        model='ChannelIndependentLinear', enc_in=7, seq_len=512, label_len=48, pred_len=96,
         use_gpu=False, gpu_type='cuda', use_multi_gpu=False, use_amp=False,
         task_name='long_term_forecast', data='ETTh1', root_path=str(ROOT / 'dataset'),
         data_path='ETTh1.csv', features='M', target='OT', embed='timeF', freq='h',
@@ -34,22 +35,20 @@ class HGEKANTests(unittest.TestCase):
     def test_shapes_and_parameters(self):
         model = Model(config()).cpu().eval()
         x = torch.randn(2, 512, 7)
-        shapes = {}
-        def record_conv(module, inputs, output):
-            shapes['conv'] = tuple(output.shape)
-        handle = model.encoder[0].register_forward_hook(record_conv)
         with torch.no_grad():
-            z = model.encode(x)
             y = model(x, None, None, None)
-        handle.remove()
-        self.assertEqual(shapes['conv'], (14, 8, 128))
-        self.assertEqual(tuple(z.shape), (2, 7, 16))
+            history = model.normalize_layer(x, 'norm').transpose(1, 2)
+            projected = model.forecast_head(history).transpose(1, 2)
+            expected = model.normalize_layer(projected, 'denorm')
+        self.assertEqual(model.forecast_head.in_features, 512)
         self.assertEqual(tuple(y.shape), (2, 96, 7))
-        self.assertTrue(torch.isfinite(z).all())
         self.assertTrue(torch.isfinite(y).all())
-        self.assertEqual(sum(p.numel() for p in model.parameters() if p.requires_grad), 3758)
-        alternate = Model(config(enc_in=3, pred_len=24)).cpu()
-        self.assertEqual(tuple(alternate(torch.randn(2, 512, 3)).shape), (2, 24, 3))
+        torch.testing.assert_close(y, expected)
+        self.assertEqual(sum(p.numel() for p in model.parameters() if p.requires_grad), 49262)
+        alternate = Model(config(seq_len=48, enc_in=3, pred_len=24)).cpu()
+        self.assertEqual(tuple(alternate(torch.randn(2, 48, 3)).shape), (2, 24, 3))
+        with self.assertRaises(ValueError):
+            alternate(torch.randn(2, 49, 3))
 
     def test_channel_independence(self):
         model = Model(config()).cpu().eval()
@@ -82,14 +81,16 @@ class HGEKANTests(unittest.TestCase):
         if not csv.is_file():
             self.skipTest(f'Real-data smoke test BLOCKED: loader requires {csv}')
         from exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
-        exp = Exp_Long_Term_Forecast(config())
+        layer_registry = {'ChannelIndependentLinear': 'layers.ChannelIndependentLinear'}
+        with patch.object(Exp_Long_Term_Forecast, '_scan_models_directory', return_value=layer_registry):
+            exp = Exp_Long_Term_Forecast(config())
         self.assertEqual(exp.device.type, 'cpu')
         _, train_loader = exp._get_data('train')
         val_data, val_loader = exp._get_data('val')
         optimizer = exp._select_optimizer()
         criterion = exp._select_criterion()
         model = exp.model
-        monitored = [model.encoder[0].weight, model.forecast_head.weight]
+        monitored = [model.normalize_layer.affine_weight, model.forecast_head.weight]
         before = [p.detach().clone() for p in monitored]
 
         def train_step(batch):

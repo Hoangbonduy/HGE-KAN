@@ -1,22 +1,46 @@
+def _print_section(title, *rows):
+    print(f"\033[1m{title}\033[0m")
+    for row in rows:
+        columns = [f"{label + ':':<22}{value}" for label, value in row]
+        print("  " + "  ".join(f"{column:<42}" for column in columns).rstrip())
+    print()
+
+
+def _print_overview(args):
+    _print_section(
+        "Basic Config",
+        (("Task Name", args.task_name), ("Is Training", int(args.is_training))),
+        (("Model ID", args.model_id), ("Model", args.model)),
+    )
+    if args.model == "HGE_KAN_2":
+        _print_section("Source Config", (("Source stage", args.source_stage),))
+    _print_section(
+        "Data Loader",
+        (("Data", args.data), ("Features", args.features)),
+        (("Data Path", args.data_path), ("Target", args.target)),
+        (("Freq", args.freq),),
+        (("Root Path", args.root_path),),
+        (("Checkpoints", args.checkpoints),),
+    )
+    if args.task_name in ("long_term_forecast", "short_term_forecast"):
+        _print_section(
+            "Forecasting Task",
+            (("Seq Len", args.seq_len), ("Label Len", args.label_len)),
+            (("Pred Len", args.pred_len), ("Seasonal Patterns", args.seasonal_patterns)),
+            (("Inverse", int(args.inverse)),),
+        )
+
+
+def print_staged_forecast_args(args, *, model_rows, run_rows, gpu_rows):
+    print("Args in experiment:")
+    _print_overview(args)
+    _print_section("Model Parameters", *model_rows)
+    _print_section("Run Parameters", *run_rows)
+    _print_section("GPU", *gpu_rows)
+
+
 def print_args(args):
-    print("\033[1m" + "Basic Config" + "\033[0m")
-    print(f'  {"Task Name:":<20}{args.task_name:<20}{"Is Training:":<20}{args.is_training:<20}')
-    print(f'  {"Model ID:":<20}{args.model_id:<20}{"Model:":<20}{args.model:<20}')
-    print()
-
-    print("\033[1m" + "Data Loader" + "\033[0m")
-    print(f'  {"Data:":<20}{args.data:<20}{"Root Path:":<20}{args.root_path:<20}')
-    print(f'  {"Data Path:":<20}{args.data_path:<20}{"Features:":<20}{args.features:<20}')
-    print(f'  {"Target:":<20}{args.target:<20}{"Freq:":<20}{args.freq:<20}')
-    print(f'  {"Checkpoints:":<20}{args.checkpoints:<20}')
-    print()
-
-    if args.task_name in ['long_term_forecast', 'short_term_forecast']:
-        print("\033[1m" + "Forecasting Task" + "\033[0m")
-        print(f'  {"Seq Len:":<20}{args.seq_len:<20}{"Label Len:":<20}{args.label_len:<20}')
-        print(f'  {"Pred Len:":<20}{args.pred_len:<20}{"Seasonal Patterns:":<20}{args.seasonal_patterns:<20}')
-        print(f'  {"Inverse:":<20}{args.inverse:<20}')
-        print()
+    _print_overview(args)
 
     if args.task_name == 'imputation':
         print("\033[1m" + "Imputation Task" + "\033[0m")

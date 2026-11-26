@@ -23,4 +23,4 @@ Ví dụ chạy thí nghiệm ETTh1 với độ dài dự báo 96:
 bash scripts/Etth1/etth1_96.sh
 ```
 
-Script này cần file dữ liệu `dataset/ETTh1.csv` và mặc định chạy trên CPU.
+Script nạp checkpoint HGE_KAN 512→96 và chấm ba seed trên DirectML. Xem [các lệnh cho bốn bộ ETT](scripts/HGE_KAN.md).

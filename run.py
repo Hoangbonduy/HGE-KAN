@@ -25,8 +25,9 @@ if __name__ == '__main__':
     parser.add_argument('--model', type=str, required=True, default='Autoformer',
                         help='model name, options: [Autoformer, Transformer, TimesNet]')
 
-    parser.add_argument('--source_stage', type=int, default=0, choices=range(5),
-                        help='HGE_KAN_2: 0 baseline, 1/2 source mixer, 3 gain KAN, 4 validation source selection')
+    parser.add_argument('--source_stage', type=int, default=0, choices=range(6),
+                        help='HGE_KAN_2: 0 Own, 1/2 source mixer, 3 gain KAN, '
+                             '4 validation source selection, 5 per-window KAN residuals')
 
     # JD-KAN
     parser.add_argument('--kan_order', type=int, default=3, help='Bậc của đa thức trong rKAN')
@@ -50,6 +51,18 @@ if __name__ == '__main__':
     parser.add_argument('--freq', type=str, default='h',
                         help='freq for time features encoding, options:[s:secondly, t:minutely, h:hourly, d:daily, b:business days, w:weekly, m:monthly], you can also use more detailed freq like 15min or 3h')
     parser.add_argument('--checkpoints', type=str, default='./checkpoints/', help='location of model checkpoints')
+
+    parser.add_argument('--base_checkpoint', type=str,
+                        help='Frozen baseline checkpoint for a forecast correction or router')
+
+    parser.add_argument('--cross_checkpoint', type=str,
+                        help='HGE_KAN spline gate and direct projection checkpoint for evaluation')
+
+    parser.add_argument('--hourly_source_gate', action='store_true',
+                        help='Expand the frozen-router experiment gate to one value per forecast hour')
+
+    parser.add_argument('--volatility_source_input', action='store_true',
+                        help='Add the learned volatility feature to the frozen-router shape input')
 
     # forecasting task
     parser.add_argument('--seq_len', type=int, default=96, help='input sequence length')
@@ -102,6 +115,8 @@ if __name__ == '__main__':
     parser.add_argument('--num_workers', type=int, default=10, help='data loader num workers')
     parser.add_argument('--itr', type=int, default=1, help='experiments times')
     parser.add_argument('--train_epochs', type=int, default=10, help='train epochs')
+    parser.add_argument('--stop_after_epoch', type=int,
+                        help='Cap epochs while retaining the train_epochs learning-rate schedule')
     parser.add_argument('--batch_size', type=int, default=32, help='batch size of train input data')
     parser.add_argument('--patience', type=int, default=3, help='early stopping patience')
     parser.add_argument('--learning_rate', type=float, default=0.0001, help='optimizer learning rate')
@@ -117,7 +132,7 @@ if __name__ == '__main__':
     parser.add_argument('--use_gpu', action='store_true', default=True, help='use gpu (default: on)')
     parser.add_argument('--no_use_gpu', action='store_false', dest='use_gpu', help='disable gpu (force cpu)')
     parser.add_argument('--gpu', type=int, default=0, help='gpu')
-    parser.add_argument('--gpu_type', type=str, default='cuda', help='gpu type')  # cuda or mps
+    parser.add_argument('--gpu_type', type=str, default='cuda', help='GPU backend: cuda, mps, or directml')
     parser.add_argument('--use_multi_gpu', action='store_true', help='use multiple gpus', default=False)
     parser.add_argument('--devices', type=str, default='0,1,2,3', help='device ids of multile gpus')
 
@@ -177,6 +192,8 @@ if __name__ == '__main__':
     if add_perf_args is not None:
         add_perf_args(parser)
     args = parser.parse_args()
+    if args.stop_after_epoch is not None and not 1 <= args.stop_after_epoch <= args.train_epochs:
+        parser.error('--stop_after_epoch must be between 1 and --train_epochs')
     try:
         from utils.benchmark_seed import configure_benchmark_seed
     except ModuleNotFoundError as exc:
@@ -189,7 +206,9 @@ if __name__ == '__main__':
     random.seed(args.fix_seed)
     torch.manual_seed(args.fix_seed)
     np.random.seed(args.fix_seed)
-    if torch.cuda.is_available() and args.use_gpu:
+    if args.use_gpu and args.gpu_type == 'directml':
+        args.device = None  # Exp_Basic resolves the adapter when it builds the model.
+    elif torch.cuda.is_available() and args.use_gpu:
         args.device = torch.device('cuda:{}'.format(args.gpu))
         print('Using GPU')
     else:
@@ -211,6 +230,14 @@ if __name__ == '__main__':
 
     if args.task_name == 'long_term_forecast':
         Exp = Exp_Long_Term_Forecast 
+
+    use_hge_checkpoint_pair = args.model == 'HGE_KAN' and bool(args.base_checkpoint or args.cross_checkpoint)
+    if args.cross_checkpoint and args.model != 'HGE_KAN':
+        parser.error('--cross_checkpoint is supported by HGE_KAN')
+    if args.model == 'HGE_KAN' and args.is_training:
+        parser.error('Use the staged 1B-fixed and Test 3 training scripts for HGE_KAN')
+    if use_hge_checkpoint_pair and not (args.base_checkpoint and args.cross_checkpoint):
+        parser.error('HGE_KAN evaluation with separate checkpoints requires --base_checkpoint and --cross_checkpoint')
 
     if args.is_training:
         for ii in range(args.itr):
@@ -272,7 +299,10 @@ if __name__ == '__main__':
             args.des, ii)
 
         print('>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
-        exp.test(setting, test=1)
+        if use_hge_checkpoint_pair:
+            model = exp.model.module if isinstance(exp.model, torch.nn.DataParallel) else exp.model
+            model.load_pretrained(args.base_checkpoint, args.cross_checkpoint)
+        exp.test(setting, test=not use_hge_checkpoint_pair)
         if args.use_gpu:
             if args.gpu_type == 'mps':
                 torch.backends.mps.empty_cache()

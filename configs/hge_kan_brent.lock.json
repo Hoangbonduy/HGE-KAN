@@ -1,0 +1,244 @@
+{
+  "id": "hge-kan-brent-v1",
+  "model": "models.HGE_KAN.Model",
+  "layers": {
+    "backbone": "layers.BandBackbone.BandBackbone",
+    "normalization": "layers.StandardNorm.Normalize",
+    "spline": "layers.SplineLinear.SplineLinear",
+    "gate_and_projection": "layers.BandGate.make_hge_kan_gate"
+  },
+  "protocol": {
+    "variant": "KAN-supervised",
+    "loss_space": "StandardScaler after inverse RevIN",
+    "backbone": {
+      "gaussian_kernel": 25,
+      "initial_sigma": 8,
+      "padding": "replicate",
+      "ranks": {
+        "low": 4,
+        "high": 16
+      },
+      "revin_affine": "frozen identity"
+    },
+    "cross": {
+      "blocks": 4,
+      "projection": "direct linear",
+      "tau": 0.05,
+      "hard_mask_at_inference": false,
+      "epochs": 40,
+      "scheduler": "CosineAnnealingLR",
+      "seeds": [
+        2021,
+        2022,
+        2023
+      ]
+    },
+    "labels": {
+      "blocked_folds": 5,
+      "purge_gap": "pred_len",
+      "target_scale_features": true
+    },
+    "alpha_method": "log_alpha_bounded_brent_svd",
+    "relative_alpha_bounds": [
+      0.001,
+      100000.0
+    ]
+  },
+  "cases": {
+    "ETTh1_512_96": {
+      "dataset": {
+        "path": "dataset/ETTh1.csv",
+        "sha256": "f18de3ad269cef59bb07b5438d79bb3042d3be49bdeecf01c1cd6d29695ee066"
+      },
+      "backbone": {
+        "path": "results/hge_kan_etth1_512_96_directml_backbone_inverse_revin/1B-fixed.pth",
+        "sha256": "934d595330896a7af9a96ffbd55932f95565516e4f93dd642832dee055a35f2b"
+      },
+      "training_labels": {
+        "path": "results/hge_kan_etth1_512_96_directml_continuous_comparison/delta_emp_bands.npz",
+        "sha256": "76597dd921e177a42a75ee35a2d5a557705f1a3db645c1bdd486317ea99a8711"
+      },
+      "cross_checkpoints": {
+        "2021": {
+          "path": "results/hge_kan_etth1_512_96_directml_continuous_comparison/KAN-supervised_2021.pth",
+          "sha256": "fd233fc2dcb26776b13fbd706518a6fa4c346b99f7857aee1b9732fa75bbad10"
+        },
+        "2022": {
+          "path": "results/hge_kan_etth1_512_96_directml_continuous_comparison/KAN-supervised_2022.pth",
+          "sha256": "68f0c2bd754ad38262202ebfae7514275271e1aff54ecf1f1cd8a3fc7a5b44e9"
+        },
+        "2023": {
+          "path": "results/hge_kan_etth1_512_96_directml_continuous_comparison/KAN-supervised_2023.pth",
+          "sha256": "9f952c50013e25e5c525f5f816b028a7b8444aeff6b46f51183ecde1a74aa444"
+        }
+      },
+      "alpha_selection": {
+        "alpha_selected": 160281.07557440284,
+        "ridge_alpha_optimization": {
+          "val_mse": 0.6577625703745843,
+          "bounds": [
+            5.122078143157503,
+            512207814.31575024
+          ],
+          "evaluations": 17,
+          "at_bound": false
+        },
+        "lambda_l2": 0.02969170986170196
+      },
+      "test_mse_mean": 0.3632210998105554,
+      "test_mae_mean": 0.3930641294007691,
+      "summary": {
+        "path": "results/hge_kan_etth1_512_96_directml_continuous_comparison/summary.json",
+        "sha256": "41a1e7b5c73198fac700ce88c7c684beeb24fb58f16a9328c6d373ca140e1e83"
+      }
+    },
+    "ETTh1_512_336": {
+      "dataset": {
+        "path": "dataset/ETTh1.csv",
+        "sha256": "f18de3ad269cef59bb07b5438d79bb3042d3be49bdeecf01c1cd6d29695ee066"
+      },
+      "backbone": {
+        "path": "results/hge_kan_etth1_512_336_directml_backbone_inverse_revin/1B-fixed.pth",
+        "sha256": "c34da8663216e0d9a9f08cb77a6d7b46f55e79da36bc6f54c4aff4794e5bfdc9"
+      },
+      "training_labels": {
+        "path": "results/hge_kan_etth1_512_336_directml_continuous_comparison/delta_emp_bands.npz",
+        "sha256": "4d65b9c94194ba5a44d71f44330af0a5b12e285dc09be3b4e39434ffd7bc4b60"
+      },
+      "cross_checkpoints": {
+        "2021": {
+          "path": "results/hge_kan_etth1_512_336_directml_continuous_comparison/KAN-supervised_2021.pth",
+          "sha256": "3cd482330db3975b6e0a466e83ad28c874b81f2e1175c3cd0138638939dcd1ce"
+        },
+        "2022": {
+          "path": "results/hge_kan_etth1_512_336_directml_continuous_comparison/KAN-supervised_2022.pth",
+          "sha256": "483dc548ee53636ace7edd088ec9b1876a154c0e7809090d76ea0da0e5eee4ed"
+        },
+        "2023": {
+          "path": "results/hge_kan_etth1_512_336_directml_continuous_comparison/KAN-supervised_2023.pth",
+          "sha256": "14f6605f15d8d1499e7e5fd858756847d5aaec35d5a095387b3afbf18d01ee45"
+        }
+      },
+      "alpha_selection": {
+        "alpha_selected": 1164014.6315764217,
+        "ridge_alpha_optimization": {
+          "val_mse": 1.134107740009228,
+          "bounds": [
+            4.418223399215737,
+            441822339.9215737
+          ],
+          "evaluations": 23,
+          "at_bound": false
+        },
+        "lambda_l2": 0.06350624664339997
+      },
+      "test_mse_mean": 0.4254771142584882,
+      "test_mae_mean": 0.43153516467735625,
+      "summary": {
+        "path": "results/hge_kan_etth1_512_336_directml_continuous_comparison/summary.json",
+        "sha256": "12e676a22b8840b7d3a93b93cbe195829cb22ba7137e55afda982f5259af43e5"
+      }
+    },
+    "ETTh2_512_96": {
+      "dataset": {
+        "path": "dataset/ETTh2.csv",
+        "sha256": "a3dc2c597b9218c7ce1cd55eb77b283fd459a1d09d753063f944967dd6b9218b"
+      },
+      "backbone": {
+        "path": "results/hge_kan_etth2_512_96_directml_backbone_inverse_revin/1B-fixed.pth",
+        "sha256": "ca4e66d8c83e2a648b719dc7c2c228130a6142c32761cfffc73d646b3f1611ce"
+      },
+      "training_labels": {
+        "path": "results/hge_kan_etth2_512_96_directml_continuous_comparison/delta_emp_bands.npz",
+        "sha256": "d3dcf123f7ab7af69cadec543ca7059b08e3301ba5193ad5f3428f57ec612ab3"
+      },
+      "cross_checkpoints": {
+        "2021": {
+          "path": "results/hge_kan_etth2_512_96_directml_continuous_comparison/KAN-supervised_2021.pth",
+          "sha256": "a83f6b7a36cd8a10a10bb9fc4bd80f325ce2de5099dd5a10eaa1a4e87e8c3fbc"
+        },
+        "2022": {
+          "path": "results/hge_kan_etth2_512_96_directml_continuous_comparison/KAN-supervised_2022.pth",
+          "sha256": "fa32a3934d7f398340253f448495173e167af42e4e83dc6855647fb9a88c9dff"
+        },
+        "2023": {
+          "path": "results/hge_kan_etth2_512_96_directml_continuous_comparison/KAN-supervised_2023.pth",
+          "sha256": "dac8133c3f87dfb4979e0f484a0b4bc19d728bfeab7d060e96255d7fc9af4589"
+        }
+      },
+      "alpha_selection": {
+        "alpha_selected": 76099.11093944103,
+        "ridge_alpha_optimization": {
+          "val_mse": 0.20188452144217775,
+          "bounds": [
+            3.987684459518289,
+            398768445.9518289
+          ],
+          "evaluations": 16,
+          "at_bound": false
+        },
+        "lambda_l2": 0.014097189669147695
+      },
+      "test_mse_mean": 0.26803796572929234,
+      "test_mae_mean": 0.3330805042461929,
+      "summary": {
+        "path": "results/hge_kan_etth2_512_96_directml_continuous_comparison/summary.json",
+        "sha256": "9af8817348341b95d5895347259ac549f88fae762ce10ffcb25e22392196bb4c"
+      }
+    }
+  },
+  "source_code": [
+    {
+      "path": "models/HGE_KAN.py",
+      "sha256": "50addf17336652f4a0d675732c039e2709d8f6261a610d7f49bf96b35336df87"
+    },
+    {
+      "path": "layers/BandBackbone.py",
+      "sha256": "527479ed4c6d3cc9bfda9eb3274bf17978589f29199cb7b9e07b82f2fe10fd28"
+    },
+    {
+      "path": "layers/BandGate.py",
+      "sha256": "ee8ef8215c1369c7dc331f85c1f9344a8e4514d3a81b779630e6df30951cde7a"
+    },
+    {
+      "path": "layers/SplineLinear.py",
+      "sha256": "854a7b4cf184daccef20e8a2a43a4bf8a498deab9a6765a57f1fc09f8e53d3ba"
+    },
+    {
+      "path": "layers/StandardNorm.py",
+      "sha256": "ae5b71abdab7dc0d27784fe34848003397499cb17738aaf4163fb5b436e9f30f"
+    },
+    {
+      "path": "layers/ChannelIndependentLinear.py",
+      "sha256": "95fa2f23de7cd56c30e46ef82f26e28633b5fced0b2cc21655af9691cea05c9a"
+    },
+    {
+      "path": "scripts/run_hge_kan_ett.py",
+      "sha256": "d6ced4b2c1c8486731a46e964dc8785ea2b4172a15f4ddc4a97b827424162330"
+    },
+    {
+      "path": "scripts/run_hge_kan_aligned_comparison.py",
+      "sha256": "3b7108fa34086bb995365ee2ab92e827609296a37bdcf77cab1bda528374240e"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_cosine.py",
+      "sha256": "7bfa28282eb1205bb23a2d9ec0f3b752ce53ca0337665b02b7ec9a546584435c"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_band_gate.py",
+      "sha256": "02e69fb971855447d68042c16e6c7c73e64823aff527c7c84aa61a2b21890a5f"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test3_local_gate.py",
+      "sha256": "90017f2e2f175650c3766e1447b5dffcc19a04681a12f3373f0eb5fc064d4e8f"
+    },
+    {
+      "path": "scripts/run_etth1_2c_test2_kfold.py",
+      "sha256": "71e7bcf7a7d38a88e9e38b29ca18393bbf3869848e3feaa8b319cfa371d449d7"
+    },
+    {
+      "path": "scripts/run_etth1_group1.py",
+      "sha256": "5545bb3039e1240e57155af480977209cfb2f6a8e0b338bcc92283c65949ae01"
+    }
+  ]
+}

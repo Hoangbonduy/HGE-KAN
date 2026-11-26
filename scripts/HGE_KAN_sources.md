@@ -1,4 +1,45 @@
-# Source mixing and gain KAN (HGE_KAN_2)
+# Source modeling in HGE_KAN_2
+
+## Stage 5: per-window KAN residuals
+
+Stage 5 uses the same shared Own Linear as stage 0. A shared Conv1D encodes
+each RevIN-normalized channel into 16 features. For each ordered off-diagonal
+pair, a shared SiLU and cubic B-spline KAN (32 -> 16 -> 8, three grid
+intervals) feeds a residual head with `pred_len` outputs and a gain head with
+two outputs. The gain groups are the near and far halves, with the middle
+step of an odd horizon in the near half.
+
+The three equally weighted losses are Own MSE, MSE for all Own-plus-residual
+candidates, and gain MSE. Forecast errors use the destination's inverse RevIN.
+Within each candidate's group, the gain target is Own MSE minus candidate MSE.
+The gain target and gain head's input features are detached. At inference each
+window and destination selects the highest-scoring source in each group when
+its gain is strictly positive, and otherwise uses Own. A single-channel input
+uses Own throughout. Stage 5 checkpoints use their own model ID suffix.
+
+Run the two ETTh1 configurations from the repository root using the same
+environment and seed:
+
+```bash
+MODEL_NAME=HGE_KAN_2 GPU_BACKEND=cpu OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 bash scripts/Etth1/etth1_96_baseline.sh
+MODEL_NAME=HGE_KAN_2 GPU_BACKEND=cpu SOURCE_STAGE=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 bash scripts/Etth1/etth1_96_baseline.sh
+```
+
+Compare the final test MSE after each run restores its best validation checkpoint.
+
+From WSL, the script defaults to DirectML and looks for the Windows
+`.hge-directml-python` environment in the Codex workspaces. Set `DML_PYTHON`
+to an explicit WSL path if the environment is elsewhere or several matches
+exist. If needed, install the runner dependencies in the chosen Windows
+Python while keeping its DirectML-compatible PyTorch version:
+
+```bash
+export DML_PYTHON=/mnt/c/path/to/your/directml/python.exe
+"$DML_PYTHON" -m pip install 'numpy<2' pandas matplotlib scikit-learn scipy sktime huggingface-hub patool tqdm
+MODEL_NAME=HGE_KAN_2 bash scripts/Etth1/etth1_96_baseline.sh
+```
+
+## Stages 0–4: source mixing and gain KAN
 
 Stages are enabled by `--source_stage`: 0 = original RevIN + Linear baseline;
 1/2 = source mixing and detached counterfactual gain labels; 3 = shared gain KAN;
@@ -38,9 +79,7 @@ Run from this repo root in conda `cawkan2`:
 ```bash
 python -m unittest discover -s tests -v
 python scripts/smoke_hge_sources.py
-python scripts/check_linear_10s.py
-bash scripts/Etth1/etth1_96_baseline.sh  # baseline, stage 0
-bash scripts/Etth1/etth1_96_linear.sh    # full source model, stage 4
+MODEL_NAME=HGE_KAN_2 GPU_BACKEND=cpu SOURCE_STAGE=4 bash scripts/Etth1/etth1_96_baseline.sh
 ```
 
 The short diagnostic reports own forecast, predicted-source forecast, and an

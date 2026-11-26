@@ -1,41 +1,32 @@
-"""HGE_KAN blocks 1-2: shared channel-independent encoder and forecast head."""
+"""The locked HGE-KAN forecast with a frozen two-band backbone and spline gates."""
+
+from types import SimpleNamespace
+
+import torch
 from torch import nn
 
-from layers.StandardNorm import Normalize
+from layers.BandBackbone import BandBackbone
+from layers.BandGate import make_hge_kan_gate
 
 
 class Model(nn.Module):
     def __init__(self, configs):
         super().__init__()
-        self.enc_in = configs.enc_in
-        self.pred_len = configs.pred_len
-        self.normalize_layer = Normalize(
-            self.enc_in, affine=True, subtract_last=False, non_norm=False
-        )
-        self.encoder = nn.Sequential(
-            nn.Conv1d(1, 8, kernel_size=5, stride=4, padding=2, bias=True),
-            nn.GELU(),
-            nn.AdaptiveAvgPool1d(16),
-            nn.Flatten(start_dim=1),
-            nn.Linear(128, 16, bias=True),
-        )
-        self.forecast_head = nn.Linear(16, self.pred_len, bias=True)
+        backbone_config = SimpleNamespace(enc_in=configs.enc_in, seq_len=configs.seq_len,
+                                          pred_len=configs.pred_len, band_method="gaussian_shared")
+        self.backbone = BandBackbone(backbone_config).requires_grad_(False)
+        self.cross = make_hge_kan_gate(self.backbone.block_size)
+        if configs.enc_in != self.cross.targets:
+            raise ValueError("HGE-KAN requires the seven ETT channels.")
 
-    def encode(self, x_enc):
-        """Normalize this window and return channel embeddings [B, C, 16]."""
-        if x_enc.ndim != 3 or x_enc.shape[-1] != self.enc_in:
-            raise ValueError(f'Expected [B, L, {self.enc_in}], got {tuple(x_enc.shape)}')
-        x_norm = self.normalize_layer(x_enc, 'norm')
-        batch, length, channels = x_norm.shape
-        x_channels = x_norm.transpose(1, 2).reshape(batch * channels, 1, length)
-        return self.encoder(x_channels).reshape(batch, channels, 16)
+    def load_pretrained(self, backbone_checkpoint, cross_checkpoint):
+        backbone_state = torch.load(backbone_checkpoint, map_location="cpu", weights_only=True)
+        cross_state = torch.load(cross_checkpoint, map_location="cpu", weights_only=True)
+        cross_state.pop("fixed_mask", None)
+        self.backbone.load_state_dict(backbone_state)
+        self.cross.load_state_dict(cross_state)
+        return self
 
-    def forecast(self, x_enc, x_mark_enc=None, debug_store=None):
-        # Keep normalization and its inverse in the same forward/window.
-        z = self.encode(x_enc)
-        forecast = self.forecast_head(z).transpose(1, 2)
-        return self.normalize_layer(forecast, 'denorm')
-
-    def forward(self, x_enc, x_mark_enc=None, x_dec=None, x_mark_dec=None,
-                mask=None, debug_store=None):
-        return self.forecast(x_enc, x_mark_enc, debug_store)
+    def forward(self, x_enc, x_mark_enc=None, x_dec=None, x_mark_dec=None, mask=None):
+        base, low, high, scale = self.backbone.forecast_with_bottlenecks(x_enc)
+        return base + self.cross.forward_from_bottlenecks(low, high) * scale

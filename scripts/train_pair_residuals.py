@@ -19,27 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-class PrimitiveAdam(torch.optim.Optimizer):
-    """Standard Adam equations without DirectML's unsupported lerp operator."""
-    def __init__(self, params, lr=0.001, betas=(0.9,0.999), eps=1e-8):
-        super().__init__(params,dict(lr=lr,betas=betas,eps=eps))
-
-    @torch.no_grad()
-    def step(self):
-        for group in self.param_groups:
-            beta1,beta2=group['betas']
-            for parameter in group['params']:
-                if parameter.grad is None: continue
-                state=self.state[parameter]
-                if not state:
-                    state.update(step=0,m=torch.zeros_like(parameter),v=torch.zeros_like(parameter))
-                state['step']+=1
-                grad=parameter.grad
-                state['m'].mul_(beta1).add_(grad,alpha=1-beta1)
-                state['v'].mul_(beta2).add_(grad.square(),alpha=1-beta2)
-                denominator=state['v'].sqrt()/(1-beta2**state['step'])**0.5+group['eps']
-                update=state['m']/denominator*(-group['lr']/(1-beta1**state['step']))
-                parameter.add_(update)
+from utils.directml import PrimitiveAdam
 
 
 def gpu_device(backend):

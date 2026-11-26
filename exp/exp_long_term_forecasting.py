@@ -34,6 +34,9 @@ warnings.filterwarnings('ignore')
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args):
         super(Exp_Long_Term_Forecast, self).__init__(args)
+        module = self.model.module if isinstance(self.model, nn.DataParallel) else self.model
+        self.forecast_loss_horizon = getattr(module, 'forecast_loss_horizon', None)
+        self.reports_routing = getattr(module, 'reports_routing', False)
 
     def _build_model(self):
         model = self.model_dict[self.args.model](self.args).float()
@@ -47,8 +50,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         return data_set, data_loader
 
     def _select_optimizer(self):
+        parameters = (parameter for parameter in self.model.parameters() if parameter.requires_grad)
+        if self.device.type == 'privateuseone':
+            from utils.directml import PrimitiveAdam
+
+            return PrimitiveAdam(parameters, lr=self.args.learning_rate)
         model_optim = optim.Adam(
-            self.model.parameters(),
+            parameters,
             lr=self.args.learning_rate,
             # weight_decay=self.args.weight_decay,
         )
@@ -60,6 +68,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         return criterion
  
 
+    def _decoder_input(self, target):
+        future = torch.zeros_like(target[:, -self.args.pred_len:, :])
+        if self.args.label_len:
+            future = torch.cat((target[:, :self.args.label_len, :], future), dim=1)
+        return future.float().to(self.device)
+
     def _training_loss(self, x, xm, decoder, ym, target, criterion):
         module = self.model.module if isinstance(self.model, nn.DataParallel) else self.model
         if getattr(module, 'supports_source_training', False):
@@ -68,7 +82,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             return losses['loss'].mean()
         output = self.model(x, xm, decoder, ym)
         f_dim = -1 if self.args.features == 'MS' else 0
-        return criterion(output[:, -self.args.pred_len:, f_dim:], target[:, :, f_dim:])
+        return self._forecast_loss(output[:, -self.args.pred_len:, f_dim:], target[:, :, f_dim:], criterion)
+
+    def _forecast_loss(self, prediction, target, criterion):
+        horizon = self.forecast_loss_horizon
+        if horizon is not None:
+            prediction = prediction[:, :horizon, :]
+            target = target[:, :horizon, :]
+        return criterion(prediction, target)
 
     def _calibrate_sources(self, val_loader):
         module = self.model.module if isinstance(self.model, nn.DataParallel) else self.model
@@ -91,7 +112,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         print('Validation-selected source indices:', sources.tolist())
 
     def vali(self, vali_data, vali_loader, criterion):
-        total_loss = []
+        total_loss, batch_sizes = [], []
         self.model.eval()
         with torch.no_grad():
             for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(vali_loader):
@@ -102,8 +123,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = self._decoder_input(batch_y)
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
@@ -117,14 +137,17 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 pred = outputs.detach()
                 true = batch_y.detach()
 
-                loss = criterion(pred, true)
+                loss = self._forecast_loss(pred, true, criterion)
 
                 total_loss.append(loss.item())
-        total_loss = np.average(total_loss)
+                batch_sizes.append(true.shape[0])
+        weights = batch_sizes if self.forecast_loss_horizon is not None else None
+        total_loss = np.average(total_loss, weights=weights)
         self.model.train()
         return total_loss
 
     def train(self, setting):
+        train_started = time.perf_counter()
         if getattr(self.args, 'measure_performance', False) and PerformanceRecorder is None:
             raise RuntimeError('Benchmark requires utils/perf_measurement.py')
         performance = PerformanceRecorder(self, setting) if PerformanceRecorder else None
@@ -141,7 +164,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # ===================================================================
 
         vali_data, vali_loader = self._get_data(flag='val')
-        test_data, test_loader = self._get_data(flag='test')
+        focused_loss = self.forecast_loss_horizon is not None
+        if not focused_loss:
+            test_data, test_loader = self._get_data(flag='test')
 
         path = os.path.join(self.args.checkpoints, setting)
         if not os.path.exists(path):
@@ -155,16 +180,19 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         model_optim = self._select_optimizer()
         criterion = self._select_criterion()
         
-        scheduler = lr_scheduler.OneCycleLR(optimizer=model_optim,
-                                            steps_per_epoch=train_steps,
-                                            pct_start=self.args.pct_start,
-                                            epochs=self.args.train_epochs,
-                                            max_lr=self.args.learning_rate)
+        scheduler = None
+        if not focused_loss or self.args.lradj == 'TST':
+            scheduler = lr_scheduler.OneCycleLR(optimizer=model_optim,
+                                                steps_per_epoch=train_steps,
+                                                pct_start=self.args.pct_start,
+                                                epochs=self.args.train_epochs,
+                                                max_lr=self.args.learning_rate)
 
         if self.args.use_amp:
             scaler = torch.cuda.amp.GradScaler()
 
-        for epoch in range(self.args.train_epochs):
+        epochs = getattr(self.args, 'stop_after_epoch', None) or self.args.train_epochs
+        for epoch in range(epochs):
             iter_count = 0
             train_loss = []
 
@@ -181,8 +209,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = self._decoder_input(batch_y)
 
                 # encoder - decoder
                 if self.args.use_amp:
@@ -200,7 +227,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     if hasattr(self, '_last_source_losses'):
                         print('Source losses:', self._last_source_losses)
                     speed = (time.time() - time_now) / iter_count
-                    left_time = speed * ((self.args.train_epochs - epoch) * train_steps - i)
+                    left_time = speed * ((epochs - epoch) * train_steps - i)
                     print('\tspeed: {:.4f}s/iter; left time: {:.4f}s'.format(speed, left_time))
                     iter_count = 0
                     time_now = time.time()
@@ -228,10 +255,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             train_loss = np.average(train_loss)
             self._calibrate_sources(vali_loader)
             vali_loss = self.vali(vali_data, vali_loader, criterion)
-            test_loss = self.vali(test_data, test_loader, criterion)
-
-            print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Loss: {3:.7f} Test Loss: {4:.7f}".format(
-                epoch + 1, train_steps, train_loss, vali_loss, test_loss))
+            epoch_summary = (f'Epoch: {epoch + 1}, Steps: {train_steps} | '
+                             f'Train Loss: {train_loss:.7f} Vali Loss: {vali_loss:.7f}')
+            if focused_loss:
+                if not np.isfinite(train_loss) or not np.isfinite(vali_loss):
+                    raise RuntimeError('Non-finite training or validation loss for the correction.')
+                epoch_summary += f' (MSE, hours 1-{self.forecast_loss_horizon})'
+            else:
+                test_loss = self.vali(test_data, test_loader, criterion)
+                epoch_summary += f' Test Loss: {test_loss:.7f}'
+            print(epoch_summary)
             early_stopping(vali_loss, self.model, path)
             if early_stopping.early_stop:
                 print("Early stopping")
@@ -240,7 +273,9 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             adjust_learning_rate(model_optim, scheduler, epoch + 1, self.args)
 
         best_model_path = path + '/' + 'checkpoint.pth'
-        self.model.load_state_dict(torch.load(best_model_path))
+        self.model.load_state_dict(torch.load(best_model_path, map_location='cpu'))
+        if self.reports_routing:
+            print(f'Training wall time: {time.perf_counter() - train_started:.3f} s')
 
         return self.model
 
@@ -248,7 +283,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         test_data, test_loader = self._get_data(flag='test')
         if test:
             print('loading model')
-            self.model.load_state_dict(torch.load(os.path.join('./checkpoints/' + setting, 'checkpoint.pth')))
+            checkpoint = os.path.join(self.args.checkpoints, setting, 'checkpoint.pth')
+            self.model.load_state_dict(torch.load(checkpoint, map_location='cpu'))
 
         performance = getattr(self, "_performance_recorder", None)
         if getattr(self.args, 'measure_performance', False) and PerformanceRecorder is None:
@@ -260,6 +296,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         preds = []
         trues = []
+        routing_choices = []
+        forecast_options = {'return_choices': True} if self.reports_routing else {}
         folder_path = './test_results/' + setting + '/'
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
@@ -267,8 +305,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # ================= THÊM BIẾN ĐO LƯỜNG =================
         import time
         inference_times = []
-        if self.args.use_gpu:
-            torch.cuda.reset_peak_memory_stats(self.device) # Reset bộ đếm memory
+        if self.device.type == 'cuda':
+            torch.cuda.reset_peak_memory_stats(self.device)
         # ======================================================
 
         self.model.eval()
@@ -281,8 +319,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = self._decoder_input(batch_y)
                 
                 # --- BẮT ĐẦU ĐO THỜI GIAN ---
                 batch_start_time = time.time()
@@ -290,13 +327,18 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark, **forecast_options)
                 else:
-                    outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
-                
+                    outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark, **forecast_options)
+                if self.reports_routing:
+                    outputs, choices = outputs
+                    routing_choices.append(choices.cpu().numpy())
+
                 # Dừng đồng bộ GPU nếu dùng CUDA để tính thời gian chính xác
-                if self.args.use_gpu:
+                if self.device.type == 'cuda':
                     torch.cuda.synchronize(self.device)
+                elif self.device.type == 'privateuseone':
+                    outputs = outputs.cpu()
                 
                 # --- KẾT THÚC ĐO THỜI GIAN ---
                 inference_times.append(time.time() - batch_start_time)
@@ -334,12 +376,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         total_inference_time = np.sum(inference_times)
         avg_batch_inference_time = np.mean(inference_times)
         peak_memory = 0.0
-        if self.args.use_gpu:
-            peak_memory = torch.cuda.max_memory_allocated(self.device) / (1024 ** 2) # Tính bằng MB
+        if self.device.type == 'cuda':
+            peak_memory = torch.cuda.max_memory_allocated(self.device) / (1024 ** 2)
+        peak_memory_report = (f'{peak_memory:.2f} MB' if self.device.type != 'privateuseone'
+                              else 'unavailable on DirectML') # Tính bằng MB
 
         print(f"\n[PERFORMANCE] Total Inference Time: {total_inference_time:.4f} s")
         print(f"[PERFORMANCE] Avg Inference Time / Batch: {avg_batch_inference_time:.6f} s")
-        print(f"[PERFORMANCE] Peak GPU Memory Allocated: {peak_memory:.2f} MB\n")
+        print(f"[PERFORMANCE] Peak GPU Memory Allocated: {peak_memory_report}\n")
         # =============================================================
 
         preds = np.concatenate(preds, axis=0)
@@ -372,18 +416,27 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         mae, mse, rmse, mape, mspe = metric(preds, trues)
         print('mse:{}, mae:{}, dtw:{}'.format(mse, mae, dtw_val))
+        horizon = self.forecast_loss_horizon
+        if horizon is not None:
+            first_mae, first_mse, _, _, _ = metric(preds[:, :horizon], trues[:, :horizon])
+            first_day_metrics = f'Hours 1-{horizon} | MSE: {first_mse:.8f} MAE: {first_mae:.8f}'
+            print(first_day_metrics)
         
         # Lưu kết quả metric vào file text
         f = open("result_long_term_forecast.txt", 'a')
         f.write(setting + "  \n")
         f.write('mse:{}, mae:{}, dtw:{}'.format(mse, mae, dtw_val) + '\n')
+        if horizon is not None:
+            f.write(first_day_metrics + '\n')
         # Lưu thêm Performance Metrics
-        f.write(f'Total Time: {total_inference_time:.4f}s, Avg Batch Time: {avg_batch_inference_time:.6f}s, Peak Mem: {peak_memory:.2f}MB\n')
+        f.write(f'Total Time: {total_inference_time:.4f}s, Avg Batch Time: {avg_batch_inference_time:.6f}s, Peak Mem: {peak_memory_report}\n')
         f.write('\n')
         f.close()
 
         np.save(folder_path + 'metrics.npy', np.array([mae, mse, rmse, mape, mspe]))
         np.save(folder_path + 'pred.npy', preds)
         np.save(folder_path + 'true.npy', trues)
+        if self.reports_routing:
+            np.save(folder_path + 'routing_choices.npy', np.concatenate(routing_choices, axis=0))
 
         return

@@ -50,6 +50,15 @@ class Exp_Basic(object):
         return None
 
     def _acquire_device(self):
+        if self.args.use_gpu and self.args.gpu_type == 'directml':
+            from utils.directml import acquire_directml_device, show_fallback_warnings
+
+            if self.args.use_multi_gpu or getattr(self.args, 'use_amp', False):
+                raise ValueError('DirectML requires one GPU and full precision.')
+            self.args.device, adapter = acquire_directml_device(self.args.gpu)
+            show_fallback_warnings()
+            print(f'Use GPU: DirectML ({adapter}), device={self.args.device}')
+            return self.args.device
         if self.args.use_gpu and self.args.gpu_type == 'cuda':
             if getattr(self.args, "measure_performance", False):
                 os.environ.setdefault("CUDA_VISIBLE_DEVICES", str(self.args.gpu))

@@ -12,11 +12,17 @@ from data_provider.uea import subsample, interpolate_missing, Normalizer
 from sktime.datasets import load_from_tsfile_to_dataframe
 import warnings
 from utils.augmentation import run_augmentation_single
-from datasets import load_dataset
 from huggingface_hub import hf_hub_download
 warnings.filterwarnings('ignore')
 
 HUGGINGFACE_REPO = "thuml/Time-Series-Library"
+
+
+def _load_hub_dataset(config_name):
+    from datasets import load_dataset
+
+    return load_dataset(HUGGINGFACE_REPO, name=config_name)
+
 
 class Dataset_ETT_hour(Dataset):
     def __init__(self, args, root_path, flag='train', size=None,
@@ -57,7 +63,7 @@ class Dataset_ETT_hour(Dataset):
         if os.path.exists(local_fp):
             df_raw = pd.read_csv(local_fp)
         else:
-            ds = load_dataset(HUGGINGFACE_REPO, name=cfg_name)
+            ds = _load_hub_dataset(cfg_name)
             df_raw = ds["train"].to_pandas()
             
         border1s = [0, 12 * 30 * 24 - self.seq_len, 12 * 30 * 24 + 4 * 30 * 24 - self.seq_len]
@@ -158,7 +164,7 @@ class Dataset_ETT_minute(Dataset):
         if os.path.exists(local_fp):
             df_raw = pd.read_csv(local_fp)
         else:
-            ds = load_dataset(HUGGINGFACE_REPO, name=cfg_name)
+            ds = _load_hub_dataset(cfg_name)
             df_raw = ds["train"].to_pandas()
 
         border1s = [0, 12 * 30 * 24 * 4 - self.seq_len, 12 * 30 * 24 * 4 + 4 * 30 * 24 * 4 - self.seq_len]
@@ -259,7 +265,7 @@ class Dataset_Custom(Dataset):
         if os.path.exists(local_fp):
             df_raw = pd.read_csv(local_fp)
         else:
-            ds = load_dataset(HUGGINGFACE_REPO, name=cfg_name)
+            ds = _load_hub_dataset(cfg_name)
             split_name = "train" if "train" in ds else list(ds.keys())[0]
             df_raw = ds[split_name].to_pandas()
 
@@ -425,8 +431,8 @@ class PSMSegLoader(Dataset):
             test_df       = pd.read_csv(test_path)
             test_label_df = pd.read_csv(label_path)
         else:
-            ds_data  = load_dataset(HUGGINGFACE_REPO, name="PSM-data")
-            ds_label = load_dataset(HUGGINGFACE_REPO, name="PSM-label")
+            ds_data  = _load_hub_dataset("PSM-data")
+            ds_label = _load_hub_dataset("PSM-label")
             train_df      = ds_data["train"].to_pandas()
             test_df       = ds_data["test"].to_pandas()
             test_label_df = ds_label[next(iter(ds_label))].to_pandas()
@@ -673,7 +679,7 @@ class SWATSegLoader(Dataset):
             train_data = pd.read_csv(train2_path)
             test_data   = pd.read_csv(test_path)
         else:
-            ds = load_dataset(HUGGINGFACE_REPO, name="SWaT")
+            ds = _load_hub_dataset("SWaT")
             train_data = ds["train"].to_pandas()
             test_data  = ds["test"].to_pandas()
         labels = test_data.values[:, -1:]
