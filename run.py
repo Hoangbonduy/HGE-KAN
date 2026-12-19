@@ -1,3 +1,15 @@
+# KAEM uses the TSL command interface with its required Ridge/preflight lifecycle.
+import sys as _kaem_sys
+if __name__ == '__main__' and any(
+    arg in ('--model=MultiScaleSpectralKAEM_MSE_RevIN','--model=MultiScaleSpectralKAEM_MSE_RevIN_nobaseline','--model=MultiScaleSpectralKAEM_Tanh_RevIN','--model=MultiScaleSpectralKAEM_KAN_Bands_RevIN','--model=MultiScaleSpectralKAEM_Context_KAN_Bands_RevIN','--model=MultiScaleSpectralKAEM_ExactNLL_RevIN') or
+    (arg == '--model' and _kaem_sys.argv[i+1:i+2] in
+     (['MultiScaleSpectralKAEM_MSE_RevIN'],['MultiScaleSpectralKAEM_MSE_RevIN_nobaseline'],['MultiScaleSpectralKAEM_Tanh_RevIN'],['MultiScaleSpectralKAEM_KAN_Bands_RevIN'],['MultiScaleSpectralKAEM_Context_KAN_Bands_RevIN'],['MultiScaleSpectralKAEM_ExactNLL_RevIN']))
+    for i,arg in enumerate(_kaem_sys.argv)
+):
+    from scripts.train_kaem_mse import main as _kaem_main
+    _kaem_main()
+    raise SystemExit(0)
+
 import argparse
 try:
     from utils.perf_measurement import add_perf_args
@@ -112,6 +124,8 @@ if __name__ == '__main__':
                         help='the length of segmen-wise iteration of SegRNN')
 
     # optimization
+    parser.add_argument('--ebm_train_loss', choices=('denorm', 'normalized'), default='denorm',
+                        help='Training MSE space for HGE_KAN_EBM')
     parser.add_argument('--num_workers', type=int, default=10, help='data loader num workers')
     parser.add_argument('--itr', type=int, default=1, help='experiments times')
     parser.add_argument('--train_epochs', type=int, default=10, help='train epochs')

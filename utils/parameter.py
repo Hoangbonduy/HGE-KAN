@@ -1,137 +1,141 @@
-"""CA-MLP complexity and GPU benchmark (L=512, T=96)."""
+"""Parameter/MAC report for the current KAEM RevIN; synthetic inference only.
+
+From repo root: python utils/parameter.py
+WSL with the configured Windows Python:
+  bash scripts/run_hge_kan_directml.sh --runner utils/parameter.py
+
+MACs count dense matrix products and quadrature weighted first moments. Scalar
+elementwise operations, bias addition, nonlinearities and plain reductions are
+excluded. Frozen layers still contribute inference MACs when executed.
+"""
 import argparse
-import os
+from collections import defaultdict
+from pathlib import Path
 import sys
-import time
 from types import SimpleNamespace
 
 import torch
-import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-from models.CA_MLP import Model
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-CONFIGS = {
-    "ETTh1": ("ETTh1", "ETT-small", "ETTh1.csv", 7, 3, 3, .5, "h"),
-    "ETTh2": ("ETTh2", "ETT-small", "ETTh2.csv", 7, 3, 3, .5, "h"),
-    "ETTm1": ("ETTm1", "ETT-small", "ETTm1.csv", 7, 2, 7, 8, "t"),
-    "ETTm2": ("ETTm2", "ETT-small", "ETTm2.csv", 7, 2, 7, .5, "t"),
-    "weather": ("weather", "weather", "weather.csv", 21, 3, 3, .5, "t"),
-    "Exchange": ("custom", "exchange_rate", "exchange_rate.csv", 8, 3, 7, .5, "h"),
-}
+from models.MultiScaleSpectralKAEM_MSE_RevIN import Model
+from layers_KAEM.energy import SplineExpectation
 
-def make_config(name, data_root, batch_size, workers):
-    data, folder, filename, channels, depth, kernel, wavelets, freq = CONFIGS[name]
-    return SimpleNamespace(data=data, root_path=os.path.join(data_root, folder),
-        data_path=filename, model="CA_MLP", task_name="long_term_forecast",
-        model_id=name, features="M", target="OT", seasonal_patterns="Monthly",
-        embed="timeF", freq=freq, seq_len=512, label_len=0, pred_len=96,
-        enc_in=channels, dec_in=channels, c_out=channels, d_model=16, d_ff=32,
-        factor=1, dropout=.1, e_layers=depth, kernel_size=kernel,
-        num_wavelets=wavelets, batch_size=batch_size, num_workers=workers)
 
-class ProfileWrapper(nn.Module):
-    def __init__(self, model):
+class MatrixMACs(TorchDispatchMode):
+    """Observe executed ATen products, including functional @ outside nn.Linear."""
+
+    def __init__(self):
         super().__init__()
-        self.model = model
+        self.stack = []
+        self.by_module = defaultdict(int)
 
-    def forward(self, x, marks):
-        return self.model(x, marks, None, None)
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        op = str(func)
+        if op in ('aten.mm.default', 'aten.bmm.default', 'aten.mv.default', 'aten.dot.default'):
+            self.by_module[self.stack[-1] if self.stack else '<functional>'] += output.numel() * args[0].shape[-1]
+        elif op in ('aten.addmm.default', 'aten.baddbmm.default', 'aten.addmv.default'):
+            self.by_module[self.stack[-1] if self.stack else '<functional>'] += output.numel() * args[1].shape[-1]
+        return output
 
-def inputs(config, batch, device):
-    return (torch.randn(batch, config.seq_len, config.enc_in, device=device),
-            torch.rand(batch, config.seq_len, 5 if config.freq == "t" else 4, device=device))
 
-def profile_complexity(config):
+def profile_model(model, batch_size=1):
+    """Profile an eval forward on CPU without THOP, dataset loading or optimization."""
+    if batch_size < 1:
+        raise ValueError('batch_size must be positive')
+    if any(p.device.type != 'cpu' for p in model.parameters()):
+        raise ValueError('Profile on CPU; the dense MAC count is device-independent')
+    counter = MatrixMACs()
+    handles = []
+    moments = defaultdict(int)
+    used = set()
+
+    def enter(name):
+        def hook(module, inputs):
+            counter.stack.append(name or '<model>')
+            used.update(id(p) for p in module.parameters(recurse=False))
+        return hook
+
+    def leave(module, inputs, output):
+        counter.stack.pop()
+
+    def moment_hook(name):
+        def hook(module, inputs, output):
+            # forward computes sum(weights * nodes) once for each coordinate.
+            moments[name + '.weighted_first_moment'] += output.numel() * module.nodes.numel()
+        return hook
+
+    modes = {module: module.training for module in model.modules()}
+    model.eval()
     try:
-        from thop import profile
-    except ImportError:
-        raise SystemExit("Missing THOP: pip install thop")
-    model = Model(config).eval()
-    params = sum(p.numel() for p in model.parameters())
-    with torch.no_grad():
-        macs, _ = profile(ProfileWrapper(model), inputs=inputs(config, 1, "cpu"), verbose=False)
-    return params, macs
+        for name, module in model.named_modules():
+            handles.append(module.register_forward_pre_hook(enter(name)))
+            handles.append(module.register_forward_hook(leave))
+            if isinstance(module, SplineExpectation):
+                handles.append(module.register_forward_hook(moment_hook(name)))
+        with torch.no_grad(), counter:
+            prediction = model(torch.zeros(batch_size, model.length, model.channels))
+        expected = (batch_size, model.horizon, model.channels)
+        if tuple(prediction.shape) != expected or not torch.isfinite(prediction).all():
+            raise ValueError('Invalid model output')
+    finally:
+        for handle in handles:
+            handle.remove()
+        for module, training in modes.items():
+            module.training = training
 
-def inference_ms(config, device, warmup, repeats):
-    model = Model(config).to(device).eval()
-    x, marks = inputs(config, config.batch_size, device)
-    with torch.inference_mode():
-        for _ in range(warmup):
-            model(x, marks, None, None)
-        torch.cuda.synchronize(device)
-        start = time.perf_counter()
-        for _ in range(repeats):
-            model(x, marks, None, None)
-        torch.cuda.synchronize(device)
-    return (time.perf_counter() - start) * 1000 / repeats
+    parameters = list(model.named_parameters())
+    total = sum(p.numel() for _, p in parameters)
+    trainable = sum(p.numel() for _, p in parameters if p.requires_grad)
+    unused = sum(p.numel() for _, p in parameters if id(p) not in used)
+    matrix = dict(counter.by_module)
+    if not matrix:
+        raise RuntimeError('No matrix products observed; cannot report complete MACs')
+    breakdown = {**matrix, **moments}
+    return dict(parameters=total, trainable=trainable, frozen=total-trainable,
+                unused_parameters=unused, matrix_macs=sum(matrix.values()),
+                moment_macs=sum(moments.values()), macs=sum(breakdown.values()),
+                breakdown=breakdown, input_shape=(batch_size,model.length,model.channels),
+                output_shape=expected)
 
-def train_epoch(config, device, learning_rate):
-    from data_provider.data_factory import data_provider
-    _, loader = data_provider(config, "train")
-    if not len(loader):
-        raise ValueError("Training loader has no batches")
-    model = Model(config).to(device).train()
-    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
-    criterion = nn.MSELoss()
-    torch.cuda.synchronize(device)
-    torch.cuda.reset_peak_memory_stats(device)
-    start = time.perf_counter()
-    for x, y, x_mark, _ in loader:
-        x = x.float().to(device)
-        y = y.float().to(device)[:, -config.pred_len:, :]
-        x_mark = x_mark.float().to(device)
-        optimizer.zero_grad()
-        loss = criterion(model(x, x_mark, None, None), y)
-        loss.backward()
-        optimizer.step()
-    torch.cuda.synchronize(device)
-    return (time.perf_counter() - start,
-            torch.cuda.max_memory_allocated(device) / (1024 ** 2),
-            len(loader.dataset), len(loader))
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", choices=["all"] + list(CONFIGS), default="all")
-    parser.add_argument("--device", default="cpu", help="cpu for complexity; cuda or cuda:N for GPU measurements")
-    parser.add_argument("--data-root", default=os.path.join(ROOT, "dataset"))
-    parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--warmup", type=int, default=20)
-    parser.add_argument("--repeats", type=int, default=100)
-    parser.add_argument("--num-workers", type=int, default=0)
-    parser.add_argument("--learning-rate", type=float, default=.001)
-    parser.add_argument("--train-epoch", action="store_true", help="measure one training epoch on real data")
-    args = parser.parse_args()
-    if args.batch_size < 1 or args.warmup < 1 or args.repeats < 1 or args.num_workers < 0:
-        parser.error("batch size, warmup and repeats must be positive; workers must be nonnegative")
-    device = torch.device(args.device)
-    if device.type not in ("cpu", "cuda"):
-        parser.error("device must be cpu or cuda[:index]")
-    if device.type == "cuda" and not torch.cuda.is_available():
-        parser.error("CUDA is not available in this PyTorch environment")
-    if args.train_epoch and device.type != "cuda":
-        parser.error("--train-epoch requires CUDA")
-    if device.type == "cuda":
-        print("GPU:", torch.cuda.get_device_name(device), "| PyTorch:", torch.__version__, "| CUDA:", torch.version.cuda)
-    print("L=512 T=96; MACs are THOP estimates for batch 1; some functional operations excluded.")
-    print("Inference: synthetic input, batch", args.batch_size, "| warmup", args.warmup, "| repeats", args.repeats)
-    names = list(CONFIGS) if args.dataset == "all" else [args.dataset]
-    for name in names:
-        config = make_config(name, args.data_root, args.batch_size, args.num_workers)
-        params, macs = profile_complexity(config)
-        print(f"\\n{name}: params={params:,}, MACs={macs:,.0f} ({macs / 1e6:.3f} M)")
-        if device.type == "cuda":
-            latency = inference_ms(config, device, args.warmup, args.repeats)
-            print(f"  inference={latency:.3f} ms/batch")
-            if args.train_epoch:
-                path = os.path.join(config.root_path, config.data_path)
-                if not os.path.isfile(path):
-                    print(f"  training measurement skipped: dataset not found: {path}")
-                    continue
-                seconds, memory, samples, batches = train_epoch(config, device, args.learning_rate)
-                print(f"  train epoch={seconds:.3f} s, peak allocated GPU={memory:.1f} MiB; "
-                      f"{samples} windows, {batches} batches (includes data loading)")
+    parser.add_argument('--seq-len', type=int, default=96)
+    parser.add_argument('--pred-len', type=int, default=96)
+    parser.add_argument('--channels', type=int, default=7)
+    parser.add_argument('--batch-size', type=int, default=1)
+    parser.add_argument('--freeze-baseline', action=argparse.BooleanOptionalAction, default=True)
+    args = parser.parse_args(argv)
+    if min(args.seq_len,args.pred_len,args.channels,args.batch_size) < 1:
+        parser.error('Dimensions and batch size must be positive')
+    if args.seq_len % 16 or args.pred_len % 16:
+        parser.error('seq-len and pred-len must be divisible by 16 (J=4)')
+    torch.set_num_threads(2)
+    model = Model(SimpleNamespace(seq_len=args.seq_len,pred_len=args.pred_len,enc_in=args.channels)).float()
+    model.baseline.requires_grad_(not args.freeze_baseline)
+    result = profile_model(model,args.batch_size)
+    print('Model: MultiScaleSpectralKAEM_MSE_RevIN')
+    print(f'Input: {result["input_shape"]} -> Output: {result["output_shape"]}')
+    print(f'Freeze baseline: {args.freeze_baseline}')
+    print(f'Total parameters:     {result["parameters"]:,}')
+    print(f'Trainable parameters: {result["trainable"]:,}')
+    print(f'Frozen parameters:    {result["frozen"]:,}')
+    print(f'Unused mix parameters (included in total): {result["unused_parameters"]:,}')
+    print('\nMAC breakdown per forward:')
+    for name, count in result['breakdown'].items():
+        print(f'  {name:<49} {count:>12,}')
+    print(f'\nMatrix MACs:          {result["matrix_macs"]:,}')
+    print(f'Weighted-moment MACs: {result["moment_macs"]:,}')
+    print(f'Total MACs:           {result["macs"]:,} ({result["macs"]/1e6:.6f} M)')
+    print(f'MACs per sample:      {result["macs"]//args.batch_size:,}')
+    print('Convention: dense products + weighted first moment; excludes scalar elementwise,')
+    print('bias, activation, exp, division and plain sums. No training or dataset access.')
 
-if __name__ == "__main__":
+
+if __name__ == '__main__':
     main()

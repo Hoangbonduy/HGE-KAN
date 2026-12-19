@@ -45,3 +45,24 @@ class PrimitiveAdam(torch.optim.Optimizer):
                 denominator = state['v'].sqrt() / (1 - beta2 ** state['step']) ** 0.5 + group['eps']
                 rate = group['lr'] / (1 - beta1 ** state['step'])
                 parameter.add_(state['m'] / denominator * -rate)
+
+
+class PrimitiveAdamW(PrimitiveAdam):
+    """AdamW with decoupled weight decay and DirectML-compatible moment updates."""
+
+    def __init__(self, params, lr=0.001, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01):
+        if weight_decay < 0:
+            raise ValueError("weight_decay must be nonnegative.")
+        super().__init__(params, lr=lr, betas=betas, eps=eps)
+        self.defaults["weight_decay"] = weight_decay
+        for group in self.param_groups:
+            group.setdefault("weight_decay", weight_decay)
+
+    @torch.no_grad()
+    def step(self):
+        for group in self.param_groups:
+            decay = 1 - group["lr"] * group["weight_decay"]
+            for parameter in group["params"]:
+                if parameter.grad is not None:
+                    parameter.mul_(decay)
+        return super().step()

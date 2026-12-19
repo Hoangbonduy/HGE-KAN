@@ -80,7 +80,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             losses = self.model(x, xm, decoder, ym, target=target)
             self._last_source_losses = {key: value.detach().mean().item() for key, value in losses.items()}
             return losses['loss'].mean()
-        output = self.model(x, xm, decoder, ym)
+        if getattr(module, 'uses_revin_training', False):
+            output, mean, scale = self.model(x, xm, decoder, ym, return_revin=True)
+            target = (target - mean) / scale
+        else:
+            output = self.model(x, xm, decoder, ym)
         f_dim = -1 if self.args.features == 'MS' else 0
         return self._forecast_loss(output[:, -self.args.pred_len:, f_dim:], target[:, :, f_dim:], criterion)
 
